@@ -3,7 +3,7 @@
 > 本地优先的 Windows 自动化学习检测系统。原生 PySide6 桌面壳，**没有网页版、不启动本地 Web 服务、不内嵌浏览器**。
 > 截屏 → 本地去重/压缩 → 按 5 分钟聚合 → 可选 DeepSeek 视觉分析 → 本地会话、时间线、日报/周报、每日 10 题回顾。
 
-> **GitHub 仓库**只提交源码、测试和构建脚本；`release/` 下的 exe 和 zip 体积较大，未提交。需要可执行文件时在 Windows 上运行 `build.ps1` 构建。
+> **GitHub 仓库**提交源码、测试和构建脚本；可执行文件放在 [GitHub Releases v1.0.4](https://github.com/ruderal2/automated-learning-detection-system/releases/tag/v1.0.4)，不提交进 Git 历史。也可以运行 `build.ps1` 自行构建。
 
 ---
 
@@ -11,8 +11,9 @@
 
 | 路径 | 说明 |
 |---|---|
-| `release/StudyTrace-1.0.4-win64/学迹.exe` | Windows 10/11 x64 可执行程序（onedir 便携版） |
-| `release/StudyTrace-1.0.4-win64.zip` | 可直接拷贝到其他电脑的完整目录压缩包 |
+| `GitHub Releases / StudyTrace-1.0.4-win64.zip` | Windows 10/11 x64 完整便携包（推荐下载） |
+| `GitHub Releases / 学迹.exe` | 单独 exe，必须与同目录 `_internal` 一起使用 |
+| `release/StudyTrace-1.0.4-win64/` | 本地构建产物（未提交到 Git） |
 | `studytrace/` | 完整 Python 源码 |
 | `tests/` | 62 个单元/集成/UI 冒烟测试 |
 | `StudyTrace.spec` / `build.ps1` | 可重复的 exe 打包脚本 |
