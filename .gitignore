@@ -1,0 +1,15 @@
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+build/
+dist/
+release/
+.tmptest*/
+.tmptest2/
+.demo/
+shot*.png
+crop-*.png
+artifact*.png
+*.zip
+logs/
