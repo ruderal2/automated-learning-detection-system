@@ -12,7 +12,7 @@
 | 路径 | 说明 |
 |---|---|
 | `GitHub Releases / StudyTrace-1.0.4-win64.zip` | Windows 10/11 x64 完整便携包（推荐下载） |
-| `GitHub Releases / 学迹.exe` | 单独 exe，必须与同目录 `_internal` 一起使用 |
+| `GitHub Releases / StudyTrace-1.0.4-win64.exe` | 单独 exe，必须与同目录 `_internal` 一起使用 |
 | `release/StudyTrace-1.0.4-win64/` | 本地构建产物（未提交到 Git） |
 | `studytrace/` | 完整 Python 源码 |
 | `tests/` | 62 个单元/集成/UI 冒烟测试 |
