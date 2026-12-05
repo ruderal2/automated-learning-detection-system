@@ -1,9 +1,9 @@
-# 学迹 StudyTrace 1.0.4
+# 学迹 StudyTrace 1.0.5
 
 > 本地优先的 Windows 自动化学习检测系统。原生 PySide6 桌面壳，**没有网页版、不启动本地 Web 服务、不内嵌浏览器**。
 > 截屏 → 本地去重/压缩 → 按 5 分钟聚合 → 可选 DeepSeek 视觉分析 → 本地会话、时间线、日报/周报、每日 10 题回顾。
 
-> **GitHub 仓库**提交源码、测试和构建脚本；可执行文件放在 [GitHub Releases v1.0.4](https://github.com/ruderal2/automated-learning-detection-system/releases/tag/v1.0.4)，不提交进 Git 历史。也可以运行 `build.ps1` 自行构建。
+> **GitHub 仓库**提交源码、测试和构建脚本；可执行文件放在 [GitHub Releases v1.0.5](https://github.com/ruderal2/automated-learning-detection-system/releases/tag/v1.0.5)，不提交进 Git 历史。也可以运行 `build.ps1` 自行构建。
 
 ---
 
@@ -11,9 +11,9 @@
 
 | 路径 | 说明 |
 |---|---|
-| `GitHub Releases / StudyTrace-1.0.4-win64.zip` | Windows 10/11 x64 完整便携包（推荐下载） |
-| `GitHub Releases / StudyTrace-1.0.4-win64.exe` | 单独 exe，必须与同目录 `_internal` 一起使用 |
-| `release/StudyTrace-1.0.4-win64/` | 本地构建产物 |
+| `GitHub Releases / StudyTrace-1.0.5-win64.zip` | Windows 10/11 x64 完整便携包（推荐下载） |
+| `GitHub Releases / StudyTrace-1.0.5-win64.exe` | 单独 exe，必须与同目录 `_internal` 一起使用 |
+| `release/StudyTrace-1.0.5-win64/` | 本地构建产物 |
 | `studytrace/` | 完整 Python 源码 |
 | `tests/` | 62 个单元/集成/UI 冒烟测试 |
 | `StudyTrace.spec` / `build.ps1` | 可重复的 exe 打包脚本 |
@@ -58,7 +58,7 @@ onedir 版本比单文件 exe 启动更快、后台内存更稳定；`学迹.exe
 
 ## 3. 快速使用
 
-1. 解压/复制整个 `release/StudyTrace-1.0.4-win64/` 目录（不要只复制 exe）。
+1. 解压/复制整个 `release/StudyTrace-1.0.5-win64/` 目录（不要只复制 exe）。
 2. 双击 `学迹.exe`。
 3. 首次启动：
    - 允许屏幕采集；
@@ -265,8 +265,8 @@ $env:QT_QPA_PLATFORM = "offscreen"
 
 ```text
 dist/学迹/学迹.exe
-release/StudyTrace-1.0.4-win64/学迹.exe
-release/StudyTrace-1.0.4-win64.zip
+release/StudyTrace-1.0.5-win64/学迹.exe
+release/StudyTrace-1.0.5-win64.zip
 ```
 
 `build.ps1` 会先跑测试，再 PyInstaller onedir 打包，并检查产物中不含 WebEngine。发布前请自行做代码签名；未签名 exe 可能触发 SmartScreen。
@@ -293,4 +293,5 @@ release/StudyTrace-1.0.4-win64.zip
 - 项目签名证书、自动更新未包含。
 
 ---
+
 

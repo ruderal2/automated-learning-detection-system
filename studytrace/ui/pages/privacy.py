@@ -183,6 +183,35 @@ class PrivacyPage(PageBase):
         hero.addWidget(flow, 13)
         self.body.addLayout(hero)
 
+        consent = Card(20, 10)
+        consent.vbox.addWidget(SectionHeader(
+            "屏幕采集授权", "没有这一步，“开始记录”不会采集任何画面"
+        ))
+        consent_row = QHBoxLayout()
+        consent_row.setSpacing(12)
+        consent_text = QVBoxLayout()
+        consent_text.setSpacing(3)
+        consent_text.addWidget(label(
+            "允许学迹只截取当前活动窗口，用于本地学习记录与可选的 AI 分类。",
+            size=11, weight=600, wrap=True,
+        ))
+        consent_text.addWidget(label(
+            "关闭后立即停止采集；上传关键帧给 DeepSeek 还需要在“设置 → AI 与 DeepSeek”中单独同意。"
+            "学迹不会截取自己的窗口，也不会截取黑名单/隐私遮罩窗口。",
+            "Muted", size=9, wrap=True,
+        ))
+        consent_row.addLayout(consent_text, 1)
+        self.consent_chip = Chip("未授权", "amber")
+        consent_row.addWidget(self.consent_chip)
+        self.consent_toggle = ToggleSwitch(False)
+        self.consent_toggle.toggled.connect(self._set_capture_consent)
+        consent_row.addWidget(self.consent_toggle)
+        self.consent_btn = make_button("同意并开始记录", "Primary", "record", icon_color="#FFFFFF")
+        self.consent_btn.clicked.connect(self._consent_and_start)
+        consent_row.addWidget(self.consent_btn)
+        consent.vbox.addLayout(consent_row)
+        self.body.addWidget(consent)
+
         perms = Card(20, 10)
         perms.vbox.addWidget(SectionHeader("权限状态", "Windows 桌面版不需要管理员权限"))
         grid = QHBoxLayout()
@@ -258,10 +287,48 @@ class PrivacyPage(PageBase):
     def refresh(self, **kwargs):
         self._refresh()
 
+    def _set_capture_consent(self, enabled: bool):
+        enabled = bool(enabled)
+        self.ctx.db.set_setting("privacy.consent_capture", enabled)
+        self.ctx.capture.reload_settings()
+        if not enabled:
+            self.ctx.stop_recording()
+        else:
+            self.ctx.banner.emit(
+                "屏幕采集已授权。点“开始记录”后，学习、工作、娱乐窗口都会记录。",
+                "info",
+            )
+        self._refresh()
+
+    def _consent_and_start(self):
+        if not bool(self.ctx.db.setting("privacy.consent_capture", False)):
+            self.ctx.db.set_setting("privacy.consent_capture", True)
+            self.ctx.capture.reload_settings()
+        self.ctx.start_recording()
+        self._refresh()
+
     def _refresh(self):
+        consent = bool(self.ctx.db.setting("privacy.consent_capture", False))
+        self.consent_toggle.blockSignals(True)
+        self.consent_toggle.setChecked(consent)
+        self.consent_toggle.blockSignals(False)
+        self.consent_chip.setText("已授权" if consent else "未授权")
+        self.consent_chip.set_kind("green" if consent else "amber")
+        if consent and self.ctx.capture.enabled and not self.ctx.capture.is_paused():
+            self.consent_btn.setText("记录中")
+            self.consent_btn.setEnabled(False)
+        else:
+            self.consent_btn.setText(
+                "继续记录" if consent and self.ctx.capture.enabled else
+                ("开始记录" if consent else "同意并开始记录")
+            )
+            self.consent_btn.setEnabled(True)
+
         last = self.ctx.db.last_sample()
-        self.perm_screen._chip.setText("已采集" if last else "未检测")
-        self.perm_screen._chip.set_kind("green" if last else "plain")
+        self.perm_screen._chip.setText(
+            "已采集" if last else ("已授权" if consent else "未授权")
+        )
+        self.perm_screen._chip.set_kind("green" if consent else "plain")
         self.perm_start._chip.setText("已开启" if win32.is_autostart_enabled() else "未开启")
         self.perm_start._chip.set_kind("green" if win32.is_autostart_enabled() else "plain")
         mode = str(self.ctx.db.setting("analysis.mode", "vision"))

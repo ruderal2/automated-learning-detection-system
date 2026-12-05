@@ -33,6 +33,9 @@ def test_main_window_pages_smoke(qapp, db, paths, make_segment):
         window.navigate("session", session_id=sessions[0]["id"])
         QTest.qWait(50)
         assert window.pages["session"].session_id == sessions[0]["id"]
+    privacy_page = window.pages["privacy"]
+    assert hasattr(privacy_page, "consent_toggle")
+    assert hasattr(privacy_page, "consent_btn")
     pix = window.grab()
     assert not pix.isNull()
     window.hide()

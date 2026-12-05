@@ -415,7 +415,7 @@ class Database:
                         (rid, mt, pattern, category, action, note, ts),
                     )
                 self.conn.execute(
-                    "INSERT OR IGNORE INTO settings(key,value_json,updated_at) VALUES ('app.version','\"1.0.4\"',?)",
+                    "INSERT OR IGNORE INTO settings(key,value_json,updated_at) VALUES ('app.version','\"1.0.5\"',?)",
                     (ts,),
                 )
                 self.conn.execute("COMMIT")

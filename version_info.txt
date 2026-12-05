@@ -1,8 +1,8 @@
 # UTF-8
 VSVersionInfo(
   ffi=FixedFileInfo(
-    filevers=(1, 0, 4, 0),
-    prodvers=(1, 0, 4, 0),
+    filevers=(1, 0, 5, 0),
+    prodvers=(1, 0, 5, 0),
     mask=0x3f,
     flags=0x0,
     OS=0x40004,
@@ -17,12 +17,12 @@ VSVersionInfo(
         [
           StringStruct('CompanyName', 'StudyTrace'),
           StringStruct('FileDescription', '学迹 — 本地优先的学习监测平台'),
-          StringStruct('FileVersion', '1.0.4'),
+          StringStruct('FileVersion', '1.0.5'),
           StringStruct('InternalName', 'StudyTrace'),
           StringStruct('LegalCopyright', 'Copyright © 2026 StudyTrace'),
           StringStruct('OriginalFilename', '学迹.exe'),
           StringStruct('ProductName', '学迹 StudyTrace'),
-          StringStruct('ProductVersion', '1.0.4'),
+          StringStruct('ProductVersion', '1.0.5'),
           StringStruct('Comments', 'Native Windows desktop app. No web UI.')
         ]
       )
