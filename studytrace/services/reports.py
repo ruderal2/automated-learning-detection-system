@@ -407,6 +407,10 @@ class ReportService(QObject):
 
     def weekly_payload(self, anchor_day: str) -> dict[str, Any]:
         view = self.db.week_view(anchor_day)
+        from .comparison import compare_weeks
+        pair = compare_weeks(self.db, anchor_day, day_of(now_ms()))
+        view["prev_study_sec"] = pair[1]["study"]
+        view["comparison"] = pair
         report = self.db.latest_report("weekly", view["week_key"])
         payload = {
             "kind": "weekly",
@@ -464,6 +468,7 @@ class ReportService(QObject):
                 ],
                 "interruptions": payload["interruption_apps"],
                 "prev_study_sec": payload["prev_study_sec"],
+                "comparison_days": payload["comparison"][0]["days"],
             }
             self._request_narrative("weekly", payload["week_key"], payload,
                                     prompts.build_weekly_messages(ai_payload), max_tokens=520)

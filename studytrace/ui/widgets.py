@@ -30,6 +30,7 @@ from PySide6.QtWidgets import (
     QAbstractButton,
     QApplication,
     QCheckBox,
+    QComboBox,
     QDialog,
     QDialogButtonBox,
     QFrame,
@@ -535,24 +536,8 @@ class TimelineView(QWidget):
         self._hover_seg = None
 
     def set_segments(self, segments: Sequence[dict[str, Any]]):
-        # Adjacent five-minute segments form one visual block. Without this,
-        # a 30-minute study session looks like six unrelated slivers.
-        merged: list[dict[str, Any]] = []
-        for seg in sorted(segments, key=lambda s: int(s.get("started_at") or 0)):
-            if (
-                merged
-                and merged[-1].get("activity_type") == seg.get("activity_type")
-                and merged[-1].get("status") == seg.get("status")
-                and int(seg.get("started_at") or 0) - int(merged[-1].get("ended_at") or 0) <= 120_000
-            ):
-                merged[-1]["ended_at"] = max(int(merged[-1].get("ended_at") or 0), int(seg.get("ended_at") or 0))
-                merged[-1]["foreground_sec"] = int(merged[-1].get("foreground_sec") or 0) + int(seg.get("foreground_sec") or 0)
-                merged[-1]["_segment_ids"] = merged[-1].get("_segment_ids", []) + [seg.get("id")]
-            else:
-                item = dict(seg)
-                item["_segment_ids"] = [seg.get("id")]
-                merged.append(item)
-        self.segments = merged
+        self.segments = list(segments)
+        self._hover_seg = None
         self.update()
 
     def _lane_for(self, seg: dict) -> int:
@@ -572,10 +557,10 @@ class TimelineView(QWidget):
         left, right, top, bottom = 64, 12, 30, 16
         lane_h = (h - top - bottom) / len(self._lanes)
         chart_w = max(1, w - left - right)
-        start_hour, end_hour = 6, 24
+        start_hour, end_hour = getattr(self,"hour_range",(0,24))
         # Hour ruler.
         p.setFont(QFont("Segoe UI", 7))
-        for hour in range(start_hour, end_hour + 1, 2):
+        for hour in range(start_hour, end_hour + 1, 2 if end_hour-start_hour>12 else 1):
             x = left + chart_w * (hour - start_hour) / (end_hour - start_hour)
             p.setPen(QPen(QColor(theme.LINE), 1))
             p.drawLine(QPointF(x, top - 6), QPointF(x, h - bottom))
@@ -857,57 +842,92 @@ class RoundedImage(QWidget):
 
 
 class SearchDialog(QDialog):
-    def __init__(self, db, parent=None):
+    def __init__(self, db, parent=None, initial=""):
         super().__init__(parent)
+        from ..services.search import SOURCES
         self.db = db
-        self.selected_id = ""
-        self.setWindowTitle("搜索会话")
-        self.setFixedSize(520, 420)
-        self.setStyleSheet(f"QDialog{{background:{theme.BG};}}")
+        self.selected = None
+        self.setWindowTitle("学迹 · 全局搜索")
+        self.resize(620, 470)
+        self.setStyleSheet(f"QDialog{{background:{theme.BG};}} QLineEdit,QComboBox{{background:white;selection-color:#174A38;selection-background-color:#DCEDE5;}}")
         lay = QVBoxLayout(self)
         lay.setContentsMargins(18, 18, 18, 14)
         lay.setSpacing(10)
+        lay.addWidget(label("全局搜索", size=16, weight=650))
+        top = QHBoxLayout()
+        self.scope = QComboBox()
+        self.scope.addItems(["全部", *SOURCES])
+        self.scope.setMinimumWidth(96)
+        top.addWidget(self.scope)
         self.input = QLineEdit()
-        self.input.setPlaceholderText("搜索主题、总结…")
+        self.input.installEventFilter(self)
+        self.input.setMaxLength(120)
+        self.input.setPlaceholderText("输入关键词或日期，搜索会话、任务、笔记、手记")
         self.input.setClearButtonEnabled(True)
-        self.input.textChanged.connect(self._search)
-        lay.addWidget(self.input)
+        self.input.setText(initial)
+        top.addWidget(self.input, 1)
+        lay.addLayout(top)
         self.list = QListWidget()
         self.list.setStyleSheet(
             f"QListWidget{{background:{theme.SURFACE};border:1px solid {theme.LINE};border-radius:10px;padding:4px;}}"
-            f"QListWidget::item{{padding:10px;border-radius:7px;}}"
+            "QListWidget::item{padding:10px;border-radius:7px;}"
             f"QListWidget::item:selected{{background:{theme.GREEN_SOFT};color:{theme.INK};}}"
         )
-        self.list.itemDoubleClicked.connect(self._accept_item)
+        self.list.itemActivated.connect(self._accept_item)
         lay.addWidget(self.list, 1)
-        hint = label("Enter 打开 · Esc 关闭", "Faint", size=10)
-        lay.addWidget(hint)
+        self.hint = label("", "Muted", size=10)
+        lay.addWidget(self.hint)
+        self.timer = QTimer(self)
+        self.timer.setSingleShot(True)
+        self.timer.timeout.connect(self._search)
+        self.scope.currentIndexChanged.connect(self._search)
+        self.input.textChanged.connect(self._queue)
         self.input.returnPressed.connect(self._accept_current)
-        self._search("")
-        QTimer.singleShot(50, self.input.setFocus)
+        self._search()
+        self.input.setFocus()
 
-    def _search(self, text: str):
+    def eventFilter(self, obj, event):
+        from PySide6.QtCore import QEvent
+        if obj is self.input and event.type() == QEvent.Type.KeyPress and event.key() in (Qt.Key.Key_Up, Qt.Key.Key_Down):
+            if self.timer.isActive():
+                self._search()
+            delta = 1 if event.key() == Qt.Key.Key_Down else -1
+            self.list.setCurrentRow(max(0, min(self.list.count() - 1, self.list.currentRow() + delta)))
+            return True
+        return super().eventFilter(obj, event)
+
+    def _queue(self):
         self.list.clear()
-        rows = self.db.search_sessions(text, 20) if text.strip() else self.db.recent_sessions(20)
-        for row in rows:
-            item = QListWidgetItem(
-                f"{row.get('title') or '未命名学习'}\n{fmt_time(row.get('started_at'))} · "
-                f"{fmt_duration(row.get('study_sec', 0))} · 专注 {row.get('focus_score', 0)}"
-            )
-            item.setData(Qt.ItemDataRole.UserRole, row["id"])
+        self.hint.setText("正在本机搜索…")
+        self.timer.start(160)
+
+    def _search(self):
+        from ..services.search import find
+        self.timer.stop()
+        self.list.clear()
+        hits = find(self.db, self.input.text(), self.scope.currentText())
+        for hit in hits:
+            item = QListWidgetItem(f"{hit['kind']}    {hit['title']}\n{hit['day']}    ·    {hit['detail']}")
+            item.setData(Qt.ItemDataRole.UserRole, hit)
             self.list.addItem(item)
-        if self.list.count() == 0:
-            self.list.addItem("没有找到匹配的会话")
+        limit = "每类最多 12 条" if not self.scope.currentIndex() else "最多 50 条"
+        self.hint.setText(f"显示 {len(hits)} 条  ·  {limit}    Enter 打开  ·  Esc 关闭")
+        if hits:
+            self.list.setCurrentRow(0)
+        else:
+            self.list.addItem("没有匹配记录，试试其他关键词或切换分类。")
 
     def _accept_current(self):
+        if self.timer.isActive():
+            self._search()
         item = self.list.currentItem()
         if item:
             self._accept_item(item)
 
     def _accept_item(self, item):
-        sid = item.data(Qt.ItemDataRole.UserRole)
-        if sid:
-            self.selected_id = sid
+        hit = item.data(Qt.ItemDataRole.UserRole)
+        if hit:
+            self.selected = hit
             self.accept()
 
 

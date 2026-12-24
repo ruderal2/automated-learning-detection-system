@@ -15,7 +15,7 @@ from .paths import AppPaths
 
 log = logging.getLogger(__name__)
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 5
 
 SCHEMA = r"""
 CREATE TABLE IF NOT EXISTS schema_migrations (
@@ -23,6 +23,43 @@ CREATE TABLE IF NOT EXISTS schema_migrations (
   applied_at  INTEGER NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS tasks (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, day TEXT NOT NULL, title TEXT NOT NULL,
+    minutes INTEGER NOT NULL CHECK(minutes BETWEEN 1 AND 720), done INTEGER NOT NULL DEFAULT 0 CHECK(done IN(0,1))
+);
+CREATE INDEX IF NOT EXISTS tasks_day ON tasks(day);
+CREATE TABLE IF NOT EXISTS focus_runs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, day TEXT NOT NULL,
+    task_id INTEGER REFERENCES tasks(id) ON DELETE SET NULL,
+    kind TEXT NOT NULL CHECK(kind IN ('focus','break')),
+    duration INTEGER NOT NULL, elapsed INTEGER NOT NULL DEFAULT 0,
+    status TEXT NOT NULL DEFAULT 'paused' CHECK(status IN ('paused','done'))
+);
+CREATE UNIQUE INDEX IF NOT EXISTS one_active_timer ON focus_runs(status) WHERE status='paused';
+CREATE INDEX IF NOT EXISTS focus_task ON focus_runs(task_id,kind,status);
+CREATE TABLE IF NOT EXISTS journal (
+    day TEXT PRIMARY KEY, wins TEXT NOT NULL, questions TEXT NOT NULL, next_step TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS study_notes (
+    subject TEXT, topic TEXT, content TEXT NOT NULL, day TEXT NOT NULL, PRIMARY KEY(subject,topic)
+);
+CREATE TABLE IF NOT EXISTS goals (
+    period TEXT, start_day TEXT, subject TEXT, minutes INTEGER NOT NULL CHECK(minutes>0),
+    PRIMARY KEY(period,start_day,subject)
+);
+CREATE TABLE IF NOT EXISTS practice (
+    id INTEGER PRIMARY KEY, day TEXT NOT NULL, subject TEXT NOT NULL, topic TEXT NOT NULL,
+    correct INTEGER NOT NULL, due TEXT NOT NULL, streak INTEGER NOT NULL, question TEXT, answer TEXT,
+    source_day TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS practice_topic ON practice(subject,topic,id);
+CREATE TABLE IF NOT EXISTS revisions (
+    batch TEXT, day TEXT, segment_id TEXT REFERENCES analysis_segments(id) ON DELETE CASCADE,
+    before_json TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS nudges (
+    at INTEGER PRIMARY KEY, day TEXT NOT NULL, kind TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS settings (
   key         TEXT PRIMARY KEY,
   value_json  TEXT NOT NULL,
@@ -364,12 +401,14 @@ class Database:
             version = 0
 
         if self.paths.db.exists() and self.paths.db.stat().st_size > 0 and version < SCHEMA_VERSION:
-            backup = self.paths.backups / f"pre-migrate-v{version or 0}.db"
+            backup = self.paths.backups / f"pre-migrate-v{version or 0}-{now_ms()}.db"
             try:
                 self.conn.execute("VACUUM INTO ?", (str(backup),))
                 log.info("Pre-migration backup created: %s", backup.name)
             except sqlite3.Error as exc:
                 log.warning("Pre-migration backup failed: %s", exc)
+                if version:
+                    raise
 
         if version < SCHEMA_VERSION:
             with self._lock:
@@ -377,6 +416,9 @@ class Database:
                 # idempotent, and the version marker is written only after all
                 # statements have been accepted by SQLite.
                 self.conn.executescript(SCHEMA)
+                columns = {r[1] for r in self.conn.execute("PRAGMA table_info(capture_samples)")}
+                if "sample_sec" not in columns:
+                    self.conn.execute("ALTER TABLE capture_samples ADD COLUMN sample_sec INTEGER DEFAULT 0")
                 self.conn.execute(
                     "INSERT OR REPLACE INTO schema_migrations(version, applied_at) VALUES (?, ?)",
                     (SCHEMA_VERSION, now_ms()),
@@ -577,8 +619,8 @@ class Database:
             """INSERT INTO capture_samples(
                 id,captured_at,local_day,app_name,process_name,exe_path,window_title,url_host,
                 window_rect_json,monitor_id,capture_mode,fullscreen,file_path,thumb_path,width,height,
-                phash,ocr_text,ocr_confidence,capture_status,is_private,gap_before_ms,created_at
-            ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                phash,ocr_text,ocr_confidence,capture_status,is_private,gap_before_ms,created_at,sample_sec
+            ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
             (
                 s["id"], s["captured_at"], s["local_day"], s.get("app_name", ""),
                 s.get("process_name", ""), s.get("exe_path", ""), s.get("window_title", ""),
@@ -587,7 +629,7 @@ class Database:
                 s.get("file_path"), s.get("thumb_path"), int(s.get("width", 0)), int(s.get("height", 0)),
                 s.get("phash", ""), s.get("ocr_text", "")[:4000], float(s.get("ocr_confidence", 0)),
                 s.get("capture_status", "ok"), int(bool(s.get("is_private", 0))),
-                int(s.get("gap_before_ms", 0)), now_ms(),
+                int(s.get("gap_before_ms", 0)), now_ms(), int(s.get("sample_sec") or self.setting("monitor.interval_sec", 30)),
             ),
         )
 
@@ -630,26 +672,20 @@ class Database:
             (start, end, limit),
         )
 
-    def screen_seconds(self, day: str, interval_sec: int = 30) -> int:
+    def screen_seconds(self, day: str, interval_sec: int | None = None) -> int:
         start, end = day_bounds(day)
         rows = self.query(
-            "SELECT captured_at FROM capture_samples WHERE captured_at>=? AND captured_at<? AND capture_status='ok'"
-            " ORDER BY captured_at",
-            (start, end),
-        )
+            "SELECT captured_at,sample_sec FROM capture_samples WHERE captured_at>=? AND captured_at<? "
+            "AND capture_status='ok' ORDER BY captured_at", (start, end))
+        fallback = int(interval_sec or self.setting("monitor.interval_sec", 30))
+        limit = min(end, now_ms())
         total = 0
-        prev = None
-        for row in rows:
-            if prev is not None:
-                gap = (int(row["captured_at"]) - prev) / 1000.0
-                if gap <= interval_sec * 2.2:
-                    total += min(interval_sec, gap)
-            prev = int(row["captured_at"])
-        if rows:
-            total += interval_sec
-        return int(min(total, (end - start) / 1000))
+        for i, row in enumerate(rows):
+            stop = min(limit, rows[i+1]["captured_at"]) if i+1 < len(rows) else limit
+            period = interval_sec or row["sample_sec"] or fallback
+            total += max(0, min(stop-row["captured_at"], period*1000))
+        return total // 1000
 
-    # ------------------------------------------------------------------ segments
     def insert_segment(self, s: dict[str, Any], frames: Sequence[tuple[str, int, str]] = ()) -> None:
         with self.tx() as c:
             c.execute(
@@ -737,7 +773,7 @@ class Database:
             "suggested_subject", "prompt_version", "model", "analysis_origin", "raw_response",
             "error_code", "error_message", "attempt_count", "input_tokens", "output_tokens",
             "latency_ms", "keyframe_paths_json", "upload_bytes", "uploaded_frames", "uploaded_at",
-            "preview_approved", "subject_id",
+            "preview_approved", "subject_id", "started_at", "ended_at", "foreground_sec", "idle_sec", "window_switches",
         }
         fields = {k: v for k, v in fields.items() if k in allowed}
         if not fields:
@@ -1084,33 +1120,18 @@ class Database:
         return {"segments": segments, "frames": frames}
 
     def confirm_segment_as_study(self, segment_id: str) -> None:
-        seg = self.segment(segment_id)
-        if not seg:
-            return
-        ts = now_ms()
-        with self.tx() as c:
-            c.execute(
-                "UPDATE analysis_segments SET activity_type='study', confidence=1.0,"
-                " status='success', analysis_origin='manual', error_code=NULL,"
-                " error_message=NULL, updated_at=? WHERE id=?",
-                (ts, segment_id),
-            )
-            c.execute(
-                "INSERT INTO corrections(id,target_type,target_id,field,old_value,new_value,created_at)"
-                " VALUES (?,?,?,?,?,?,?)",
-                (uuid.uuid4().hex, "segment", segment_id, "activity_type",
-                 str(seg.get("activity_type") or ""), "study", ts),
-            )
-            c.execute(
-                "INSERT INTO audit_events(id,occurred_at,event_type,detail_json,created_at) VALUES (?,?,?,?,?)",
-                (uuid.uuid4().hex, ts, "confirm_study", '{"target":"segment"}', ts),
-            )
+        from .services.learning import revise
+        revise(self, [segment_id], "study")
 
     def correct_segment(self, segment_id: str, field: str, value: Any) -> None:
         seg = self.segment(segment_id)
         if not seg:
             return
-        allowed = {"activity_type", "subject_raw", "topic"}
+        if field == "activity_type":
+            from .services.learning import revise
+            revise(self, [segment_id], value)
+            return
+        allowed = {"subject_raw", "topic"}
         if field not in allowed:
             return
         old = str(seg.get(field, ""))
@@ -1185,7 +1206,7 @@ class Database:
                 by_hour[h] += int(seg.get("foreground_sec") or 0)
         subjects: dict[str, int] = {}
         for seg in segments:
-            if seg.get("activity_type") == "study" and float(seg.get("confidence") or 0) >= 0.55:
+            if seg.get("activity_type") == "study" and float(seg.get("confidence") or 0) >= 0.55 and not seg.get("is_sensitive"):
                 name = (seg.get("subject_raw") or "未分类").strip() or "未分类"
                 subjects[name] = subjects.get(name, 0) + int(seg.get("foreground_sec") or 0)
         top_subjects = sorted(subjects.items(), key=lambda kv: kv[1], reverse=True)[:5]
@@ -1353,7 +1374,7 @@ class Database:
         out = {}
         for table in (
             "capture_samples", "analysis_segments", "study_sessions", "analysis_jobs",
-            "api_usage", "audit_events", "reports",
+            "api_usage", "audit_events", "reports", "practice", "goals", "study_notes", "revisions", "nudges", "tasks", "focus_runs", "journal",
         ):
             out[table] = int(self.scalar(f"SELECT COUNT(*) FROM {table}", (), 0))
         return out

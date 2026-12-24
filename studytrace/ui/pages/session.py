@@ -436,7 +436,8 @@ class SessionDetailPage(PageBase):
             return
         segments = self.ctx.db.session_segments(self.session_id)
         for seg in segments:
-            self.ctx.db.correct_segment(seg["id"], "subject_raw", text.strip())
+            if seg["activity_type"]=="study":
+                self.ctx.db.correct_segment(seg["id"], "subject_raw", text.strip())
         day = session.get("local_day") or day_of(now_ms())
         self.ctx.sessions.rebuild_day(day)
         self.ctx.data_changed.emit(day)
@@ -457,9 +458,8 @@ class SessionDetailPage(PageBase):
         if not ok:
             return
         segments = self.ctx.db.session_segments(self.session_id)
-        for seg in segments:
-            if seg.get("activity_type") == "study":
-                self.ctx.db.correct_segment(seg["id"], "activity_type", "other")
+        from ...services.learning import revise
+        revise(self.ctx.db, [seg["id"] for seg in segments if seg.get("activity_type")=="study"], "other")
         day = session.get("local_day") or day_of(now_ms())
         self.ctx.sessions.rebuild_day(day)
         self.ctx.data_changed.emit(day)

@@ -98,6 +98,11 @@ class RecapDialog(QDialog):
         top.addLayout(title_col, 1)
         self.source_chip = Chip("准备中", "plain")
         top.addWidget(self.source_chip)
+        from ..services.learning import knowledge, questions
+        self.deck = questions(knowledge(self.ctx.db,self.day,daily=True))[:10]
+        practice = make_button(f"今日练习 · {len(self.deck)} 题" if self.deck else "添加复习笔记", "Primary")
+        practice.clicked.connect(self._practice)
+        top.addWidget(practice)
         self.regen = make_button("重新生成", "Secondary", "refresh")
         self.regen.clicked.connect(self._regenerate)
         top.addWidget(self.regen)
@@ -127,6 +132,18 @@ class RecapDialog(QDialog):
         close.clicked.connect(self.accept)
         foot.addWidget(close)
         outer.addLayout(foot)
+
+    def _practice(self):
+        from .pages.coach import Quiz
+        if self.deck:
+            Quiz(self.ctx.db,self.deck,self).exec()
+        else:
+            main = self.window().parent()
+            if hasattr(main,"main"):
+                self.accept()
+                main.main.navigate("review")
+            else:
+                self.status.setText("请在智能复习页添加知识点或补充笔记。")
 
     def _clear_cards(self):
         while self.list_layout.count():

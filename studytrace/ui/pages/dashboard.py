@@ -125,7 +125,7 @@ class DashboardPage(PageBase):
         self.report_btn = make_button("本周报告", "Secondary", "chart")
         self.report_btn.clicked.connect(self._open_report)
         self.recap_btn = make_button("每日总结", "Secondary", "spark")
-        self.recap_btn.setToolTip("根据今天的屏幕记录生成 10 道简单回顾题")
+        self.recap_btn.setToolTip("回顾一天的记录，按当天知识点进行自测")
         self.recap_btn.clicked.connect(self._open_recap)
         self.generate_btn = make_button("生成今日总结", "Primary", "spark", icon_color="#FFFFFF")
         self.generate_btn.clicked.connect(self._generate)
@@ -134,6 +134,18 @@ class DashboardPage(PageBase):
         dl.addWidget(self.generate_btn)
         self.body.addWidget(date_bar)
 
+        self.task_stat=label("",weight=650,color=theme.GREEN)
+        self.task_detail=label("", "Muted")
+        self.journal_btn = make_button("写手记", "Secondary")
+        self.journal_btn.clicked.connect(self.open_journal)
+        self.task_detail.setWordWrap(True)
+        self.task_detail.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
+        self.task_detail.setTextFormat(Qt.TextFormat.PlainText)
+        jump=make_button("查看计划","Link")
+        jump.clicked.connect(lambda:self.main.navigate("plan",task_day=self.day))
+        task_card=Card(14,3)
+        task_card.vbox.addWidget(action_row(self.task_stat,self.task_detail,self.journal_btn,jump))
+        self.body.addWidget(task_card)
         # Top grid
         top = QHBoxLayout()
         top.setSpacing(16)
@@ -320,8 +332,20 @@ class DashboardPage(PageBase):
         card.vbox.addWidget(card._sub)
         return card
 
+    def open_journal(self):
+        from ..journal import JournalDialog
+        dlg = JournalDialog(self.ctx.db, self.day, self)
+        if dlg.exec():
+            self.ctx.banner.emit(dlg.message, "info")
+            self._refresh()
+        dlg.deleteLater()
+
     def refresh(self, **kwargs):
+        if kwargs.get("anchor_day"):
+            self.day = kwargs["anchor_day"]
         self._refresh()
+        if kwargs.get("open_journal"):
+            QTimer.singleShot(0, self.open_journal)
 
     def _refresh(self):
         today = day_of(now_ms())
@@ -330,6 +354,12 @@ class DashboardPage(PageBase):
         self.next_btn.setEnabled(self.day < today)
         self.today_btn.setVisible(not is_today)
         view = self.ctx.db.day_view(self.day)
+        from ..planner import tasks,task_text
+        stat,detail=task_text(tasks(self.ctx.db,self.day))
+        written = self.ctx.db.scalar("SELECT 1 FROM journal WHERE day=?", (self.day,))
+        self.journal_btn.setText("查看手记" if written else "写手记")
+        self.task_stat.setText(stat)
+        self.task_detail.setText(detail)
         study = int(view["study_sec"])
         monitor = self.ctx.capture.current_status()
         monitoring = bool(monitor.get("enabled") and not monitor.get("paused") and study == 0)

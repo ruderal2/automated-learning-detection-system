@@ -289,8 +289,8 @@ class DeepSeekClient(QObject):
         try:
             url = self.endpoint(base_url, "/models")
         except ValueError as exc:
-            QTimer.singleShot(0, lambda: self.models_result.emit(
-                {"ok": False, "error": str(exc), "models": [], "latency_ms": 0}
+            QTimer.singleShot(0, lambda error=str(exc): self.models_result.emit(
+                {"ok": False, "error": error, "models": [], "latency_ms": 0}
             ))
             return req_id
         request = QNetworkRequest(url)

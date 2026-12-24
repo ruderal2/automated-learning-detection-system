@@ -59,13 +59,14 @@ if ($bad) { throw "WebEngine artifacts leaked into dist." }
 
 Write-Host "== Assembling release ==" -ForegroundColor Cyan
 $releaseRoot = Join-Path $PSScriptRoot "release"
-if (Test-Path $releaseRoot) { Remove-Item -Recurse -Force $releaseRoot }
+ # Preserve older builds and portable data.
 New-Item -ItemType Directory -Force $releaseRoot | Out-Null
-$releaseDir = Join-Path $releaseRoot "StudyTrace-1.0.5-win64"
+$releaseDir = Join-Path $releaseRoot "StudyTrace-1.10.0-win64"
+if (Test-Path $releaseDir) { throw "Release already exists. Choose a new version or archive it first." }
 New-Item -ItemType Directory -Force $releaseDir | Out-Null
 Copy-Item -Recurse -Force (Join-Path $appDir.FullName "*") $releaseDir
 Copy-Item -Force (Join-Path $PSScriptRoot "README.md"), (Join-Path $PSScriptRoot "PRIVACY.md") $releaseDir
-$zip = Join-Path $releaseRoot "StudyTrace-1.0.5-win64.zip"
+$zip = Join-Path $releaseRoot "StudyTrace-1.10.0-win64.zip"
 if (-not $SkipZip) {
     if (Test-Path $zip) { Remove-Item -Force $zip }
     Compress-Archive -Path $releaseDir -DestinationPath $zip -CompressionLevel Optimal

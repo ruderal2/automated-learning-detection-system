@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import hashlib
+import json
+from . import learning
 import logging
 import uuid
 from dataclasses import dataclass
@@ -38,16 +40,16 @@ def compute_stats(samples: Sequence[dict], start_ms: int, end_ms: int, interval_
     switches = 0
     last_key = None
     for i, sample in enumerate(samples):
+        interval_sec = sample.get("sample_sec") or interval_sec
         t = max(start_ms, int(sample["captured_at"]))
         if i + 1 < len(samples):
             next_t = min(end_ms, int(samples[i + 1]["captured_at"]))
         else:
             next_t = min(end_ms, t + interval_sec * 1000)
         gap = next_t - t
-        if 0 <= gap <= interval_sec * 2600:
+        if gap >= 0:
             dur = min(gap, interval_sec * 1000) / 1000.0
             total += dur
-            key = sample.get("id")
             weighted_app[sample.get("app_name") or ""] = weighted_app.get(sample.get("app_name") or "", 0) + dur
             weighted_title[sample.get("window_title") or ""] = weighted_title.get(sample.get("window_title") or "", 0) + dur
             weighted_proc[sample.get("process_name") or ""] = weighted_proc.get(sample.get("process_name") or "", 0) + dur
@@ -165,23 +167,48 @@ class SegmentBuilder(QObject):
             log.debug("Segment skipped: foreground %ss < %ss", stats.foreground_sec, min_foreground_sec)
             return None
 
+        # Split at privacy boundaries and reliable activity changes. Short
+        # fragments are kept local and never create extra vision requests.
+        groups = []
+        rules = self.db.setting("learning.rules", "")
+        media = self.db.setting("analysis.local_media_recognition", True)
+        for sample in samples:
+            kind = (recognition.local_media_kind(sample) if media else "") or learning.offline_subject(sample,rules)
+            key = (sample["local_day"], sample["is_private"], kind or sample.get("process_name"))
+            if not groups or key != groups[-1][0]:
+                groups.append((key, []))
+            groups[-1][1].append(sample)
+        result = None
+        for idx, (_, chunk) in enumerate(groups):
+            a = chunk[0]["captured_at"] if idx or day_of(start_ms)!=chunk[0]["local_day"] else start_ms
+            b = groups[idx+1][1][0]["captured_at"] if idx+1<len(groups) else end_ms
+            if b<=a:
+                continue
+            part = compute_stats(chunk,a,b,interval)
+            if part.foreground_sec<=0:
+                continue
+            if idx:
+                part.window_switches += 1
+            result = self._save(chunk,part,a,b,manual,rules)
+        return result
+
+    def _save(self, samples, stats, start_ms, end_ms, manual, rules):
         seg_id = "seg-" + uuid.uuid4().hex[:16]
         mode = str(self.db.setting("analysis.mode", "vision"))
         upload_images = bool(self.db.setting("privacy.upload_keyframes", True))
         mask = bool(self.db.setting("monitor.privacy_mask", False))
         public_samples = [s for s in samples if not int(s.get("is_private") or 0)]
-        if not public_samples or mode == "local" or mask or not bool(
+        if stats.foreground_sec < 60 or not public_samples or mode == "local" or mask or not bool(
             self.db.setting("privacy.consent_upload", False)
         ):
             local_only = True
         else:
             local_only = False
         max_frames = max(1, min(3, int(self.db.setting("analysis.max_frames", 2))))
-        selected = images.select_keyframes(public_samples, max_frames) if mode == "vision" else []
+        selected = images.select_keyframes(public_samples, max_frames) if mode == "vision" and upload_images and not local_only else []
         has_images = bool(selected) and not local_only
         effective_mode = "vision" if has_images else ("text" if not local_only else "local")
         wk = window_key(stats)
-        created = now_ms()
 
         inherited = False
         local_classified = False
@@ -193,6 +220,11 @@ class SegmentBuilder(QObject):
             and start_ms - int(previous.get("ended_at") or 0) <= self._interval_sec * 2000
             and (previous.get("status") in {"success", "inherited"})
             and not previous.get("is_sensitive")
+            and previous.get("analysis_origin")!="manual"
+            and previous.get("confidence",0)>=0.55
+            and not manual
+            and self.db.scalar("SELECT COUNT(*) FROM analysis_segments WHERE status='inherited' AND window_key=? AND started_at>=?",
+                               (wk, start_ms-3*self._interval_sec*1000)) < 2
         ):
             inherited = True
             status = "inherited"
@@ -219,7 +251,7 @@ class SegmentBuilder(QObject):
             (sample["id"], idx, role) for idx, (sample, role) in enumerate(selected)
         ]
         if bool(self.db.setting("analysis.local_media_recognition", True)):
-            local_kind = recognition.local_media_kind(seg)
+            local_kind = recognition.local_media_kind(samples[0])
             if local_kind in {"entertainment", "social"}:
                 local_classified = True
                 # Strong local signals can still populate distraction statistics
@@ -254,6 +286,23 @@ class SegmentBuilder(QObject):
                     "prompt_version": "local-rules-v1",
                 })
                 status = "success"
+        if local_only and not local_classified and public_samples and not mask:
+            subject = learning.offline_subject(samples[0], rules)
+            if subject and not recognition.platform_console(seg):
+                score, note = learning.focus(seg)
+                title = subject + " · 本地学习"
+                seg.update(status="success", activity_type="study", confidence=0.72, subject_raw=subject,
+                           topic=title, suggested_subject=subject, focus_score=score, model="local-study",
+                           analysis_origin="manual", summary=f"本地识别 · {subject}",
+                           evidence_json=json.dumps(["标题或应用匹配学习规则",note],ensure_ascii=False))
+                local_classified = True
+                status = "success"
+        if local_only and not local_classified:
+            seg.update(status="success", activity_type="unknown", confidence=0.0, analysis_origin="manual",
+                       summary="仅本地 · 可在时间线确认分类", model="local-unknown")
+            status = "success"
+        if local_classified:
+            inherited = False
         if inherited and previous and not local_classified:
             seg.update({
                 "activity_type": previous.get("activity_type", "unknown"),
@@ -261,7 +310,7 @@ class SegmentBuilder(QObject):
                 "topic": previous.get("topic", ""),
                 "focus_score": previous.get("focus_score", 0),
                 "engagement": previous.get("engagement", "unknown"),
-                "confidence": min(0.95, float(previous.get("confidence") or 0) * 0.9),
+                "confidence": float(previous["confidence"]),
                 "summary": previous.get("summary", ""),
                 "evidence_json": previous.get("evidence_json", "[]"),
                 "distractions_json": previous.get("distractions_json", "[]"),

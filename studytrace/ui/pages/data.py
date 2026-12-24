@@ -4,8 +4,6 @@ import datetime as dt
 import json
 from pathlib import Path
 
-from pathlib import Path
-
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
     QApplication,
@@ -66,6 +64,9 @@ class DataPage(PageBase):
         top.addWidget(self.clean_btn)
         self.body.addLayout(top)
 
+        from ..portfolio import Portfolio
+        self.portfolio=Portfolio(self.ctx,self.main)
+        self.body.addWidget(self.portfolio)
         hero = QHBoxLayout()
         hero.setSpacing(16)
         storage = Card(22, 8)
@@ -191,6 +192,7 @@ class DataPage(PageBase):
         self._refresh()
 
     def _refresh(self):
+        self.portfolio.refresh()
         stats = self.ctx.db.storage_stats()
         total = sum(stats.values())
         legend = [
@@ -356,12 +358,13 @@ class DataPage(PageBase):
             return
         ok = ConfirmDialog.ask(
             self, f"删除 {day} 的数据？",
-            "将删除当天的样本、片段、会话与截图文件；已导出到其他目录的文件不会受影响。",
+            "将删除当天的样本、截图、片段、会话、任务、日目标、计时、手记、笔记及相关练习记录。导出和备份保留。",
             "删除当天", danger=True,
         )
         if not ok:
             return
         counts = self.ctx.retention.delete_day(day)
+        self.ctx.focus.reconcile()
         self.ctx.capture.reset_cache()
         self.ctx.sessions.rebuild_day(day)
         self.ctx.data_changed.emit(day)
@@ -373,13 +376,14 @@ class DataPage(PageBase):
     def _delete_all(self):
         ok = ConfirmDialog.ask(
             self, "删除全部本地数据？",
-            "这会删除所有截图、片段、会话、报告与用量记录，并清除本机保存的 API Key。"
+            "这会删除所有业务记录，包括截图、会话、报告、任务、目标、计时、手记、笔记和答题记录，并清除本机 API Key。导出和备份保留。"
             "设置与隐私规则会保留。此操作不可撤销。",
             "删除全部", require_text="删除", danger=True,
         )
         if not ok:
             return
         self.ctx.retention.delete_all_data()
+        self.ctx.focus.reconcile()
         self.ctx.capture.reset_cache()
         self.ctx.capture.set_enabled(False)
         self.ctx.secrets.clear()

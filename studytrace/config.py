@@ -25,6 +25,12 @@ DEFAULTS: dict[str, Any] = {
     "monitor.max_edge": 1600,
     "monitor.jpeg_quality": 80,
     "monitor.screen_scale": 1.0,
+    "privacy.ocr_mask": False,
+    "learning.rules": "",
+    "coach.enabled": False,
+    "coach.cooldown": 45,
+    "coach.break_minutes": 0,
+    "coach.threshold": 3,
     # Analysis
     "analysis.mode": "vision",
     "analysis.ai_enabled": True,

@@ -26,6 +26,7 @@ class CaptureConfig:
     quality: int = 80
     capture_mode: str = "window"
     privacy_mask: bool = False
+    ocr_mask: bool = False
     redact_titles: bool = True
 
     @classmethod
@@ -37,6 +38,7 @@ class CaptureConfig:
             quality=int(db.setting("monitor.jpeg_quality", 80)),
             capture_mode=str(db.setting("monitor.capture_mode", "window")),
             privacy_mask=bool(db.setting("monitor.privacy_mask", False)),
+            ocr_mask=bool(db.setting("privacy.ocr_mask", False)),
             redact_titles=bool(db.setting("privacy.redact_titles", True)),
         )
 
@@ -120,6 +122,14 @@ class _CaptureTask(QRunnable):
                 )
                 return
 
+            if self.cfg.ocr_mask:
+                from .redaction import mask
+                try:
+                    mask(img)
+                except Exception:
+                    img.close()
+                    self.signals.finished.emit(CaptureOutcome("protected", "ocr_failed", timestamp_ms=ts))
+                    return
             stored, phash_value, duplicate = images.store_capture(
                 img,
                 self.paths,
@@ -168,7 +178,8 @@ class _CaptureTask(QRunnable):
                 "ocr_text": "",
                 "ocr_confidence": 0.0,
                 "capture_status": "ok",
-                "is_private": int(decision.local_only or decision.is_private),
+                "sample_sec": self.cfg.interval_sec,
+                "is_private": int(self.cfg.privacy_mask or decision.local_only or decision.is_private),
                 "gap_before_ms": self.gap_before_ms,
             }
             self.signals.finished.emit(
@@ -342,6 +353,7 @@ class CaptureService(QObject):
 
     def toggle_privacy_mask(self, value: bool | None = None) -> bool:
         self._privacy_mask = (not self._privacy_mask) if value is None else bool(value)
+        self.cfg.privacy_mask = self._privacy_mask
         self.db.set_setting("monitor.privacy_mask", self._privacy_mask)
         self.db.audit("privacy_mask", {"enabled": self._privacy_mask})
         self._emit_status(force=True)
@@ -369,7 +381,7 @@ class CaptureService(QObject):
             self.paths,
             self.cfg,
             self.policy,
-            self._last_phash,
+            self._last_phash if now_ms()-getattr(self,"_last_full_ms",0)<600000 else "",
             self._last_thumb_rel,
             gap,
             paused=False,
@@ -403,6 +415,8 @@ class CaptureService(QObject):
             self._last_capture_ms = int(outcome.sample["captured_at"])
             self._last_phash = outcome.sample.get("phash") or ""
             self._last_thumb_rel = outcome.sample.get("thumb_path") or ""
+            if outcome.sample.get("file_path"):
+                self._last_full_ms = self._last_capture_ms
             self._consecutive_errors = 0
             self._status = "monitoring"
             self._reason = outcome.local_only and "仅本地" or "已采集"
@@ -414,7 +428,7 @@ class CaptureService(QObject):
             self._consecutive_errors += 1
             if outcome.kind == "protected":
                 self._status = "protected"
-                self._reason = "受保护画面，已跳过"
+                self._reason = "OCR 不可用，已跳过截图" if outcome.reason == "ocr_failed" else "受保护画面，已跳过"
                 self._consecutive_errors = 0
             else:
                 self._set_error()
@@ -485,7 +499,10 @@ class CaptureService(QObject):
 
     def _emit_status(self, force: bool = False) -> None:
         self._last_state_emit = time.monotonic()
-        if self._paused_until > now_ms():
+        self.status_changed.emit(self.current_status())
+
+    def current_status(self) -> dict[str, Any]:
+        if self.is_paused():
             state = "paused"
             label = "已暂停"
         elif not self.enabled:
@@ -502,7 +519,8 @@ class CaptureService(QObject):
             state, label = "protected", "受保护画面"
         else:
             state, label = "monitoring", "监测中"
-        self.status_changed.emit({
+        return {
+            "paused": state == "paused",
             "state": state,
             "label": label,
             "reason": self._reason,
@@ -511,20 +529,6 @@ class CaptureService(QObject):
             "privacy_mask": self._privacy_mask,
             "last_capture_ms": self._last_capture_ms,
             "interval_sec": self.cfg.interval_sec,
-        })
-
-    def current_status(self) -> dict[str, Any]:
-        return {
-            "state": self._status,
-            "label": {
-                "monitoring": "监测中", "paused": "已暂停", "off": "未开启",
-                "idle": "空闲", "locked": "锁屏", "error": "采集中断",
-                "protected": "受保护画面", "suspended": "系统休眠",
-            }.get(self._status, "监测中" if self.enabled else "未开启"),
-            "enabled": self.enabled,
-            "paused": self.is_paused(),
-            "privacy_mask": self._privacy_mask,
-            "last_capture_ms": self._last_capture_ms,
         }
 
     def reset_cache(self) -> None:

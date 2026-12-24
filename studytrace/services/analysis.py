@@ -164,10 +164,10 @@ class AnalysisController(QObject):
         log.info("Analysis controller stopped")
 
     def _warmup(self) -> None:
-        key = self.secrets.get_key()
-        if not key or not self.db.setting("analysis.warm_connection", True):
+        if not self.db.setting("analysis.warm_connection", True) or self._blocked_reason():
             return
-        if not self.db.setting("analysis.ai_enabled", True):
+        key = self.secrets.get_key()
+        if not key:
             return
         base = str(self.db.setting("analysis.base_url", "https://api.deepseek.com"))
         try:
@@ -651,6 +651,10 @@ class AnalysisController(QObject):
             parsed.evidence = []
             parsed.topic = ""
             parsed.distractions = []
+        if parsed.activity_type=="study" and not parsed.is_sensitive:
+            from .learning import focus
+            parsed.focus_score, reason = focus(context["segment"], parsed.focus_score)
+            parsed.evidence = [reason, *parsed.evidence]
         data = dataclasses.asdict(parsed)
         usage = {
             "model": parsed.model, "input_tokens": input_tokens, "output_tokens": output_tokens,

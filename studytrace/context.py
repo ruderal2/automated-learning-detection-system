@@ -30,6 +30,7 @@ class AppContext(QObject):
     analysis_changed = Signal(dict)
     data_changed = Signal(str)
     banner = Signal(str, str)
+    coach_message = Signal(str)
     capture_preview = Signal(bytes, str)
     quit_requested = Signal()
     tray_message = Signal(str, str)
@@ -38,6 +39,8 @@ class AppContext(QObject):
         super().__init__(parent)
         self.paths = paths
         self.db = Database(paths)
+        from .services.focus_timer import FocusTimer
+        self.focus=FocusTimer(self.db)
         self.secrets = SecretStore(paths.secrets)
         self.capture = CaptureService(self.db, self.paths, self)
         self.segments = SegmentBuilder(self.db, self.paths, self)
@@ -81,7 +84,9 @@ class AppContext(QObject):
         self.sessions.sessions_changed.connect(lambda day: self.data_changed.emit(day))
 
     def _recover_startup(self) -> None:
+        self.previous_unclean = self.paths.crash_marker.exists()
         n = self.db.recover_interrupted_jobs()
+        self.recovered_jobs = n
         if n:
             self.db.audit("startup_recovery", {"jobs": n})
             log.info("Recovered %d interrupted analysis jobs", n)
@@ -105,6 +110,19 @@ class AppContext(QObject):
             pass
 
     # ------------------------------------------------------------------ lifecycle
+    def use_local_recovery(self):
+        if self._started or self._stopping:
+            raise RuntimeError("仅启动时可进入恢复模式")
+        self.db.set_settings({"analysis.mode": "local", "monitor.recording_started_at": 0,
+                              "app.last_page": "dashboard"})
+        self.capture.set_enabled(False)
+        self.db.audit("local_recovery", {})
+
+    def startup_summary(self):
+        from PySide6.QtNetwork import QSslSocket
+        return {"previous_unclean": self.previous_unclean, "recovered_jobs": self.recovered_jobs,
+                "tls": QSslSocket.activeBackend()}
+
     def start(self) -> None:
         if self._started:
             return
@@ -127,6 +145,7 @@ class AppContext(QObject):
         t0 = time.perf_counter()
         self._heartbeat.stop()
         self._maintenance.stop()
+        self.focus.pause()
         if not self._prepared_for_move:
             try:
                 self.segments.finalize_current(min_foreground_sec=60)
@@ -153,23 +172,33 @@ class AppContext(QObject):
         log.info("Shutdown complete in %.2fs", time.perf_counter() - t0)
 
     def on_suspend(self) -> None:
+        if self._stopping or self._prepared_for_move:
+            return
         log.info("System suspend")
+        self.focus.pause()
         self.capture.on_suspend()
         self.db.audit("suspend", {})
 
     def on_resume(self) -> None:
+        if self._stopping or self._prepared_for_move:
+            return
         log.info("System resume")
         self.capture.on_resume()
         self.segments.reset_window()
         self.db.audit("resume_system", {})
 
     def on_lock(self) -> None:
+        if self._stopping or self._prepared_for_move:
+            return
         log.info("Windows session locked")
+        self.focus.pause()
         self.capture.on_lock()
         self.segments.reset_window()
         self.db.audit("session_lock", {})
 
     def on_unlock(self) -> None:
+        if self._stopping or self._prepared_for_move:
+            return
         log.info("Windows session unlocked")
         self.capture.on_unlock()
         self.segments.reset_window()
@@ -205,15 +234,24 @@ class AppContext(QObject):
         # segment; reports recompute when opened or explicitly generated.
 
     def _on_heartbeat(self) -> None:
+        if self._stopping or self._prepared_for_move:
+            return
         now = now_ms()
         self.db.set_state("heartbeat", {"at": now, "pid": os.getpid()})
         if self._started:
             self.sessions.close_stale(1)
+            if self.capture.enabled and not self.capture.is_paused() and not self.capture.privacy_mask:
+                from .services.learning import reminder
+                message = reminder(self.db,now)
+                if message:
+                    self.coach_message.emit(message)
         if now % 600_000 < 30_000:
             self._log_memory()
         # Expired pause is handled by CaptureService's own tick.
 
     def _daily_maintenance(self) -> None:
+        if self._stopping or self._prepared_for_move:
+            return
         try:
             if self.retention.disk_guard():
                 self.retention.maybe_run_daily()
@@ -234,6 +272,7 @@ class AppContext(QObject):
 
     # ------------------------------------------------------------------ actions
     def pause_monitoring(self, minutes: int = 30) -> None:
+        self.segments.finalize_current()
         self.capture.pause(minutes)
         self.segments.reset_window()
 
@@ -257,13 +296,14 @@ class AppContext(QObject):
         self.db.audit("recording_start", {"mode": "all_activity"})
         self.segments.reset_window()
         self.banner.emit(
-            "已开始记录：学习、工作、娱乐都会记录；学迹自己的窗口、隐私遮罩和黑名单仍会跳过。"
+            "已开始记录：学习、工作、娱乐都会记录；自身及黑名单窗口跳过，隐私遮罩仅本地记录。"
             "切到要记录的窗口即可。",
             "info",
         )
         return True
 
     def stop_recording(self) -> None:
+        self.segments.finalize_current()
         self.capture.set_enabled(False)
         self.db.set_setting("monitor.recording_started_at", 0)
         self.db.audit("recording_stop", {})
@@ -283,6 +323,7 @@ class AppContext(QObject):
         self.segments.reset_window()
 
     def toggle_privacy_mask(self, value: bool | None = None) -> bool:
+        self.segments.finalize_current()
         state = self.capture.toggle_privacy_mask(value)
         self.analysis.wake()
         return state
@@ -304,6 +345,8 @@ class AppContext(QObject):
         QTimer.singleShot(2200, self._manual_analyze)
 
     def _manual_analyze(self) -> None:
+        if self._stopping or self._prepared_for_move:
+            return
         seg = self.segments.manual_analyze()
         if seg:
             self.banner.emit("已提交当前片段的即时分析。", "info")
@@ -349,6 +392,7 @@ class AppContext(QObject):
             raise RuntimeError("already prepared")
         self._heartbeat.stop()
         self._maintenance.stop()
+        self.focus.pause()
         # Stop producers first, then freeze the last segment, then stop the
         # analysis queue. This guarantees the copied DB has no in-flight writes.
         self.capture.shutdown()

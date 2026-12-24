@@ -52,11 +52,15 @@ log = logging.getLogger(__name__)
 
 HOTKEY_ID = 0x5354
 
+from .pages.coach import PlanPage, ReviewPage
+
 NAV_ITEMS = [
     ("学习", [
         ("dashboard", "今日概览", "home"),
         ("live", "实时监测", "activity"),
         ("timeline", "时间线", "clock"),
+        ("plan", "计划与专注", "spark"),
+        ("review", "智能复习", "book"),
         ("report", "学习报告", "chart"),
     ]),
     ("系统", [
@@ -124,6 +128,8 @@ class MainWindow(QMainWindow):
             "dashboard": DashboardPage,
             "live": LivePage,
             "timeline": TimelinePage,
+            "plan": PlanPage,
+            "review": ReviewPage,
             "report": ReportPage,
             "data": DataPage,
             "settings": SettingsPage,
@@ -191,7 +197,12 @@ class MainWindow(QMainWindow):
         self.side_status = label("监测中", size=10.5, weight=650)
         row.addWidget(self.side_status)
         row.addStretch(1)
-        row.addWidget(label("LOCAL", size=7, weight=650, color=theme.FAINT))
+        self.timer_link=make_button("", "Link")
+        self.timer_link.clicked.connect(self._open_focus)
+        row.addWidget(self.timer_link)
+        self.ctx.focus.changed.connect(self._timer_changed)
+        self.ctx.focus.finished.connect(self._timer_finished)
+        self._timer_changed()
         sl.addLayout(row)
         self.side_time = label("今日已学 0m", "Muted", size=9)
         sl.addWidget(self.side_time)
@@ -199,10 +210,6 @@ class MainWindow(QMainWindow):
         self.side_toggle.clicked.connect(self._toggle_monitor)
         sl.addWidget(self.side_toggle)
         lay.addWidget(status)
-        privacy = make_button("隐私与权限", "Ghost", "shield")
-        privacy.setStyleSheet("text-align:left;font-size:10px;color:#6D7670;padding-left:8px;")
-        privacy.clicked.connect(lambda: self.navigate("privacy"))
-        lay.addWidget(privacy)
         profile = QHBoxLayout()
         profile.setContentsMargins(8, 8, 0, 0)
         profile.setSpacing(9)
@@ -210,7 +217,7 @@ class MainWindow(QMainWindow):
         pc = QVBoxLayout()
         pc.setSpacing(0)
         pc.addWidget(label("本地空间", size=10.5, weight=600))
-        pc.addWidget(label("数据不出机 · v1.0", size=8, color=theme.FAINT))
+        pc.addWidget(label("本地优先 · v1.10.0", size=8, color=theme.FAINT))
         profile.addLayout(pc)
         profile.addStretch(1)
         lay.addLayout(profile)
@@ -232,12 +239,12 @@ class MainWindow(QMainWindow):
         lay.addLayout(col)
         lay.addStretch(1)
         search = QLineEdit()
-        search.setPlaceholderText("搜索会话")
+        search.setPlaceholderText("全局搜索   Ctrl+K")
         search.setFixedWidth(196)
         search.setClearButtonEnabled(True)
         search.addAction(icons.make_icon("search", theme.FAINT, 14), QLineEdit.ActionPosition.LeadingPosition)
         search.returnPressed.connect(self._open_search)
-        search.setToolTip("搜索会话（Ctrl+K）")
+        search.setToolTip("搜索会话、任务、复习笔记和学习手记（Ctrl+K）")
         self.search = search
         lay.addWidget(search)
         self.analysis_btn = make_button("", "Ghost", "spark", height=34, tooltip="立即分析当前片段")
@@ -321,11 +328,37 @@ class MainWindow(QMainWindow):
 
     def _wire(self):
         self.ctx.monitor_changed.connect(self._apply_monitor_state)
+        self.ctx.coach_message.connect(self._coach_message)
         self.ctx.banner.connect(self.show_banner)
         self.ctx.data_changed.connect(lambda _day: self._update_sidebar())
         self.ctx.analysis_changed.connect(lambda _: self._update_analysis_button())
         self.ctx.analysis.preview_requested.connect(self._show_upload_preview)
         self._update_analysis_button()
+
+    def _open_focus(self):
+        self.navigate("plan")
+        self.pages["plan"].verticalScrollBar().setValue(0)
+
+    def _timer_changed(self):
+        timer=self.ctx.focus
+        if timer.row:
+            self.timer_link.setText(("Ⅱ " if not timer.running else "")+timer.display())
+        else:
+            self.timer_link.setText("专注计时")
+
+    def _timer_finished(self, text):
+        self.show_banner(text, "info")
+        if self.tray and not self.isActiveWindow():
+            self.tray.showMessage("学迹 · 计时结束",text,QSystemTrayIcon.MessageIcon.Information,6000)
+
+    def _coach_message(self, text):
+        self.show_banner(text, "info")
+        if self.tray and not self.isActiveWindow():
+            self.tray.showMessage("学迹 · 专注提醒", text, QSystemTrayIcon.MessageIcon.Information, 7000)
+        if self.floating and self.floating.isVisible():
+            self.floating.setToolTip(text)
+            self.floating.title.setText("休息 5 分钟" if "休息" in text else "回到任务 · 专注 20 分钟")
+            QTimer.singleShot(12000, self.floating._refresh)
 
     def _show_upload_preview(self, info: dict):
         paths = []
@@ -386,10 +419,11 @@ class MainWindow(QMainWindow):
             self.navigate("dashboard", record=False)
 
     def _open_search(self):
+        dlg = SearchDialog(self.ctx.db, self, self.search.text())
         self.search.clear()
-        dlg = SearchDialog(self.ctx.db, self)
-        if dlg.exec() and dlg.selected_id:
-            self.navigate("session", session_id=dlg.selected_id)
+        if dlg.exec() and dlg.selected:
+            self.navigate(dlg.selected["page"], **dlg.selected["args"])
+        dlg.deleteLater()
 
     # ------------------------------------------------------------------ status/banner
     def _apply_monitor_state(self, state: dict):

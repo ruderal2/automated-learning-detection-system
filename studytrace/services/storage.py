@@ -62,6 +62,7 @@ def _db_counts(db_path: Path) -> dict[str, int]:
         for table in (
             "capture_samples", "analysis_segments", "study_sessions",
             "analysis_jobs", "api_usage", "reports", "audit_events",
+            "practice", "goals", "study_notes", "revisions", "nudges", "tasks", "focus_runs", "journal",
         ):
             out[table] = int(conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0])
         return out

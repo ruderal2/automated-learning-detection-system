@@ -197,7 +197,7 @@ class PrivacyPage(PageBase):
         ))
         consent_text.addWidget(label(
             "关闭后立即停止采集；上传关键帧给 DeepSeek 还需要在“设置 → AI 与 DeepSeek”中单独同意。"
-            "学迹不会截取自己的窗口，也不会截取黑名单/隐私遮罩窗口。",
+            "黑名单窗口不采集。隐私遮罩仍在本地记录，若要停止截图请暂停采集。",
             "Muted", size=9, wrap=True,
         ))
         consent_row.addLayout(consent_text, 1)
@@ -454,5 +454,6 @@ class PrivacyPage(PageBase):
         ):
             return
         self.ctx.db.execute("DELETE FROM corrections")
+        self.ctx.db.execute("DELETE FROM revisions")
         self.ctx.db.audit("corrections_clear", {})
         self.ctx.banner.emit("学习偏好记忆已清除。", "info")

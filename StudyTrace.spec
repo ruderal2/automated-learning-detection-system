@@ -51,6 +51,15 @@ a = Analysis(
     cipher=block_cipher,
     noarchive=False,
 )
+# Qt on Windows must use Schannel. PyInstaller otherwise picks the first
+# libssl and libcrypto found on PATH, which can come from different vendors.
+# Keep the non-x64-suffixed CPython _ssl and _hashlib dependencies.
+from pathlib import Path
+qt_openssl = {"qopensslbackend.dll", "libssl-3-x64.dll", "libcrypto-3-x64.dll"}
+a.binaries = [entry for entry in a.binaries if Path(entry[0]).name.lower() not in qt_openssl]
+if not any(Path(entry[0]).name.lower() == "qschannelbackend.dll" for entry in a.binaries):
+    raise RuntimeError("Windows Qt Schannel plugin missing")
+
 pyz = PYZ(a.pure, a.zipped_data, cipher=block_cipher)
 
 exe = EXE(

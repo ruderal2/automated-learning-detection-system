@@ -6,6 +6,7 @@ from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QAction
 from PySide6.QtWidgets import (
     QFileDialog,
+    QGridLayout,
     QFrame,
     QHBoxLayout,
     QLabel,
@@ -29,7 +30,9 @@ from ..widgets import (
     label,
     make_button,
 )
-from .base import PageBase
+from .base import PageBase, action_row
+from ...services.comparison import columns, export_comparison
+from ...services.portfolio import save
 
 
 class ReportPage(PageBase):
@@ -127,6 +130,31 @@ class ReportPage(PageBase):
         al.addWidget(self.ai_meta)
         hero.addWidget(ai, 15)
         self.body.addLayout(hero)
+        card = Card(18, 8)
+        export = make_button("导出对比 CSV", "Link")
+        export.clicked.connect(self._export_comparison)
+        self.period = label("", weight=650, size=13)
+        card.vbox.addWidget(action_row(self.period, None, export))
+        table = QGridLayout()
+        table.setHorizontalSpacing(12)
+        table.setVerticalSpacing(8)
+        for i, heading in enumerate(["日期", "学习", "深度专注", "手动专注", "完成 / 计划", "答对 / 练习", "手记"]):
+            table.addWidget(label(heading, "Faint", size=10), 0, i)
+            table.setColumnStretch(i, 1)
+        self.cells = []
+        for j in range(2):
+            row = []
+            for i in range(7):
+                cell = label("", color=theme.GREEN if not j else theme.MUTED, weight=600, size=10)
+                row.append(cell)
+                table.addWidget(cell, j + 1, i)
+            self.cells.append(row)
+        card.vbox.addLayout(table)
+        self.tip = label("", "Muted", wrap=True)
+        self.jump = make_button("查看计划", "Link")
+        self.jump.clicked.connect(self._follow_up)
+        card.vbox.addWidget(action_row(self.tip, self.jump))
+        self.body.addWidget(card)
 
         grid = QHBoxLayout()
         grid.setSpacing(16)
@@ -202,12 +230,30 @@ class ReportPage(PageBase):
         totals = payload["totals"]
         study = int(totals.get("study_sec", 0))
         self.total_big.setText(fmt_hm(study))
-        prev = int(payload.get("prev_study_sec", 0))
-        if prev > 0:
-            pct = (study - prev) / prev * 100
-            text = f"比上周{'多' if pct >= 0 else '少'} {abs(pct):.0f}% · 上周 {fmt_hm(prev)}"
+        self.pair = payload["comparison"]
+        current, earlier = self.pair
+        self.period.setText(f"同期对比  ·  各 {current['days']} 天")
+        for cells, row in zip(self.cells, self.pair):
+            dates = f"{row['start'][5:]} 至 {row['end'][5:]}"
+            cells[0].setToolTip(f"{row['start']} 至 {row['end']}")
+            for cell, value in zip(cells, [dates, *columns(row)]):
+                cell.setText(value)
+        self.to_review = current["attempts"] > current["hits"]
+        left = current["planned"] - current["done"]
+        if self.to_review:
+            tip = f"本期有 {current['attempts']-current['hits']} 次未答对，可以先回顾错题。"
+        elif left:
+            tip = f"本期还有 {left} 项任务未完成，可选一项开始专注。"
         else:
-            text = "这是本地记录的第一周" if study else "还没有足够数据形成对比"
+            tip = "手动专注单独统计。答题含自评，横线表示没有任务或练习。"
+        self.tip.setText(tip)
+        self.jump.setText("智能复习" if self.to_review else "查看计划")
+        prev = earlier["study"]
+        if prev > 0:
+            pct = (current["study"] - prev) / prev * 100
+            text = f"较上周同期 {pct:+.1f}% · 同期 {fmt_hm(prev)}" if pct else "与上周同期持平"
+        else:
+            text = "上周同期暂无学习记录"
         self.compare.setText(text)
         self.compare.setStyleSheet(
             f"color:{theme.GREEN if prev and study >= prev else theme.MUTED};font-size:10px;"
@@ -215,7 +261,7 @@ class ReportPage(PageBase):
         self.focus_stat.v.setText(fmt_hm(totals.get("focused_sec", 0)))
         active_days = sum(1 for d in payload.get("days", []) if int(d.get("study_sec", 0)) >= 600)
         self.days_stat.v.setText(f"{active_days} 天")
-        self.avg_stat.v.setText(fmt_hm(study // 7))
+        self.avg_stat.v.setText(fmt_hm(study // current["days"]))
         self.week_chart.set_data(payload.get("days", []))
         self.week_total_meta.setText(
             f"{fmt_hm(study)} 学习 · {fmt_hm(totals.get('distraction_sec', 0))} 打断"
@@ -377,6 +423,27 @@ class ReportPage(PageBase):
         if kind == "weekly" and period == payload["week_key"]:
             self._reset_gen()
             self._refresh()
+
+    def _follow_up(self):
+        if self.to_review:
+            self.main.navigate("review")
+        else:
+            span = self.pair[0]
+            day = self.ctx.db.scalar("SELECT day FROM tasks WHERE day BETWEEN ? AND ? AND done=0 ORDER BY day LIMIT 1",
+                                     (span["start"], span["end"]), span["end"])
+            self.main.navigate("plan", task_day=day)
+
+    def _export_comparison(self):
+        pair = self.pair
+        path, _ = QFileDialog.getSaveFileName(
+            self, "导出同期对比", str(self.ctx.paths.exports / f"同期对比-{pair[0]['start']}.csv"), "CSV (*.csv)"
+        )
+        if path:
+            try:
+                save(path, export_comparison(pair))
+                self.ctx.banner.emit("同期对比已导出", "info")
+            except OSError:
+                self.ctx.banner.emit("导出失败，请检查磁盘空间和文件权限。", "error")
 
     def _export(self, fmt: str):
         try:

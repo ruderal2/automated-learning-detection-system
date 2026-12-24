@@ -439,7 +439,7 @@ class LivePage(PageBase):
             col = QVBoxLayout()
             col.setSpacing(2)
             status = seg.get("status")
-            title_text = seg.get("topic") or seg.get("subject_raw") or "等待分析"
+            title_text = "待确认" if seg.get("model")=="local-unknown" else seg.get("topic") or seg.get("subject_raw") or "等待分析"
             if status in {"queued", "running"}:
                 title_text = "正在等待分析…"
             elif status == "local_only":
@@ -475,14 +475,14 @@ class LivePage(PageBase):
                 chips.addWidget(Chip("排队", "amber"))
             if (
                 seg.get("status") in {"success", "inherited"}
-                and activity in {"entertainment", "social"}
+                and not seg.get("is_sensitive") and activity in {"entertainment", "social"}
             ):
                 study_btn = make_button("其实在学习", "Link")
                 study_btn.clicked.connect(
                     lambda _=False, sid=seg.get("id"): self.ctx.confirm_segment_as_study(sid)
                 )
                 chips.addWidget(study_btn)
-            if seg.get("status") in {"success", "inherited"} and float(seg.get("confidence") or 0) < 0.55:
+            if not seg.get("is_sensitive") and seg.get("status") in {"success", "inherited"} and float(seg.get("confidence") or 0) < 0.55:
                 chips.addWidget(Chip("不确定", "amber"))
                 confirm = make_button("确认学习", "Link")
                 confirm.clicked.connect(

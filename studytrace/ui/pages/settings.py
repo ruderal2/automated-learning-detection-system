@@ -346,6 +346,11 @@ class SettingsPage(PageBase):
         card2 = Card(18, 8)
         card2.vbox.addWidget(SectionHeader("采集质量", "本地压缩，不影响原图保留"))
         row = QHBoxLayout()
+        card2.vbox.addWidget(label("本地学习规则 · 标题、软件名或域名关键词，可用逗号分隔，等号后填学科", "Muted"))
+        self.rules_edit = QLineEdit()
+        self.rules_edit.setMaxLength(500)
+        self.rules_edit.setPlaceholderText("例如  高数=数学，mooc.cn=网课，Anki=英语")
+        card2.vbox.addWidget(self.rules_edit)
         self.max_edge_combo = QComboBox()
         for text, px in (("最长边 1600px", 1600), ("最长边 1280px", 1280), ("最长边 1920px", 1920)):
             self.max_edge_combo.addItem(text, px)
@@ -375,6 +380,8 @@ class SettingsPage(PageBase):
         self._toggle_row(card, "标题脱敏", "上传前替换邮箱、手机号、证件号、Token 与链接。", self.redact_toggle)
         self.sensitive_toggle = ToggleSwitch(True)
         self._toggle_row(card, "敏感标题强制跳过", "密码、银行、支付、无痕窗口不截图、不入队。", self.sensitive_toggle)
+        self.ocr_toggle = ToggleSwitch(False)
+        self._toggle_row(card, "本地 OCR 打码", "新截图保存前遮住疑似手机、邮箱、证件和密码所在行。可能漏识别，OCR 出错时跳过截图。", self.ocr_toggle)
         self.mask_toggle = ToggleSwitch(False)
         self.mask_toggle.toggled.connect(self._toggle_mask)
         self._toggle_row(card, "隐私遮罩", "继续本地记录，但当前画面不进入上传队列。", self.mask_toggle)
@@ -433,7 +440,7 @@ class SettingsPage(PageBase):
         card2.vbox.addWidget(SectionHeader("运行状态", "本地诊断，不含截图和标题"))
         self.diag_rows = {}
         for key, text in (
-            ("version", "版本"), ("uptime", "本次启动"), ("last_error", "最近错误"),
+            ("version", "版本"), ("recovery", "启动检查"), ("tls", "TLS 后端"), ("uptime", "本次启动"), ("last_error", "最近错误"),
             ("latency", "延迟 P50 / P95"), ("queue", "任务队列"), ("db", "数据库"),
             ("path", "数据目录"), ("hotkey", "暂停快捷键"),
         ):
@@ -553,6 +560,8 @@ class SettingsPage(PageBase):
         self.upload_toggle.setChecked(bool(s.setting("privacy.upload_keyframes", True)))
         self.redact_toggle.setChecked(bool(s.setting("privacy.redact_titles", True)))
         self.sensitive_toggle.setChecked(bool(s.setting("privacy.block_sensitive_titles", True)))
+        self.ocr_toggle.setChecked(bool(s.setting("privacy.ocr_mask", False)))
+        self.rules_edit.setText(str(s.setting("learning.rules", "")))
         self.mask_toggle.setChecked(bool(s.setting("monitor.privacy_mask", False)))
         self.ret_raw_frames_days.setValue(int(s.setting("retention.raw_frames_days", 7)))
         self.ret_keyframes_days.setValue(int(s.setting("retention.keyframes_days", 30)))
@@ -615,6 +624,8 @@ class SettingsPage(PageBase):
             "privacy.upload_keyframes": self.upload_toggle.isChecked(),
             "privacy.redact_titles": self.redact_toggle.isChecked(),
             "privacy.block_sensitive_titles": self.sensitive_toggle.isChecked(),
+            "privacy.ocr_mask": self.ocr_toggle.isChecked(),
+            "learning.rules": self.rules_edit.text().strip(),
             "monitor.privacy_mask": self.mask_toggle.isChecked(),
             "retention.raw_frames_days": self.ret_raw_frames_days.value(),
             "retention.keyframes_days": self.ret_keyframes_days.value(),
@@ -784,6 +795,10 @@ class SettingsPage(PageBase):
         state = self.ctx.analysis._state()
         start = int(self.ctx.db.setting("app.last_start_at", 0) or 0)
         self.diag_rows["version"].setText(__version__)
+        info = self.ctx.startup_summary()
+        self.diag_rows["tls"].setText(info["tls"] or "不可用")
+        last = "上次可能异常退出" if info["previous_unclean"] else "未见异常标记"
+        self.diag_rows["recovery"].setText(f"{last} · 恢复 {info['recovered_jobs']} 项")
         self.diag_rows["uptime"].setText(fmt_relative(start) + " 启动")
         self.diag_rows["last_error"].setText(state.get("last_error") or "无")
         self.diag_rows["latency"].setText(
@@ -824,13 +839,15 @@ class SettingsPage(PageBase):
         data = {
             "version": __version__,
             "memory": self.ctx.memory_snapshot(),
-            "analysis": self.ctx.analysis._state(),
+            "startup": self.ctx.startup_summary(),
             "counts": self.ctx.db.table_counts(),
-            "storage": self.ctx.db.storage_stats(),
-            "integrity": self.ctx.db.integrity_check(),
-            "paths": {"root": str(self.ctx.paths.root)},
+            "integrity_ok": self.ctx.db.integrity_check() == "ok",
         }
-        Path(path).write_text(_json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+        try:
+            Path(path).write_text(_json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+        except OSError:
+            self.ctx.banner.emit("保存失败，请检查磁盘空间和目录权限。", "error")
+            return
         self.ctx.banner.emit(f"诊断包已保存：{path}", "info")
 
     # ------------------------------------------------------------------ helpers

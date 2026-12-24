@@ -12,7 +12,7 @@ from pathlib import Path
 
 from PySide6.QtCore import QThreadPool, QTimer, Qt
 from PySide6.QtGui import QFont, QGuiApplication, QPixmapCache
-from PySide6.QtNetwork import QLocalServer, QLocalSocket
+from PySide6.QtNetwork import QLocalServer, QLocalSocket, QSslSocket
 from PySide6.QtWidgets import QApplication, QMessageBox
 
 from . import win32
@@ -54,6 +54,11 @@ class StudyTraceApplication:
             Qt.HighDpiScaleFactorRoundingPolicy.PassThrough
         )
         self.app = QApplication(argv)
+        # Select before any QNetworkAccessManager is constructed, including
+        # onboarding and model discovery. Never disable certificate validation.
+        if sys.platform == "win32":
+            QSslSocket.setActiveBackend("schannel")
+            log.info("Qt TLS backend: %s", QSslSocket.activeBackend())
         self.app.setApplicationName("StudyTrace")
         self.app.setOrganizationName("StudyTrace")
         self.app.setApplicationVersion(__version__)
@@ -115,6 +120,21 @@ class StudyTraceApplication:
                 return 0
             onboarding_complete = True
 
+        if self.ctx.previous_unclean and onboarding_complete and not self.smoke:
+            box = QMessageBox()
+            box.setWindowTitle("学迹 · 启动恢复")
+            box.setText("上次退出可能未完成，已检查本地数据。")
+            box.setInformativeText(
+                f"已重新排队 {self.ctx.recovered_jobs} 个分析任务。若启动时反复退出，可选择本地恢复。"
+                "这会停止屏幕记录并保存纯本地模式，可稍后在设置中重新开启。")
+            normal = box.addButton("按原设置启动", QMessageBox.ButtonRole.RejectRole)
+            local = box.addButton("停止记录并切换本地模式", QMessageBox.ButtonRole.AcceptRole)
+            box.setDefaultButton(normal)
+            box.exec()
+            if box.clickedButton() == local:
+                self.ctx.use_local_recovery()
+                self.background = False
+
         self.window = MainWindow(self.ctx)
         self.window.quit_callback = self.request_quit
         self.window.restart_callback = self.restart
@@ -127,7 +147,7 @@ class StudyTraceApplication:
             self.window.winId()
         self.ctx.start()
         if self.smoke:
-            QTimer.singleShot(1600, self._smoke_finish)
+            QTimer.singleShot(6000, self._smoke_finish)
         exit_after = 0
         for arg in self.argv:
             if arg.startswith("--exit-after="):
@@ -146,6 +166,26 @@ class StudyTraceApplication:
             self.window._register_native()
 
     def _smoke_finish(self):
+        if self.smoke:
+            try:
+                if sys.platform == "win32":
+                    if QSslSocket.activeBackend() != "schannel" or not QSslSocket.supportsSsl():
+                        raise RuntimeError("Windows Schannel unavailable")
+                    if "openssl" in QSslSocket.availableBackends() and getattr(sys,"frozen",False):
+                        raise RuntimeError("Unexpected Qt OpenSSL backend in Windows package")
+                for page in ("plan","review","timeline","settings","data"):
+                    self.window.navigate(page)
+                if "--test-ocr" in self.argv:
+                    from PIL import Image, ImageDraw, ImageFont
+                    from .services.redaction import mask
+                    img = Image.new("RGB",(600,150),"white")
+                    ImageDraw.Draw(img).text((40,30),"13812345678",fill="black",font=ImageFont.truetype("arial.ttf",48))
+                    if not mask(img):
+                        raise RuntimeError("Test image was not masked")
+            except Exception:
+                log.exception("Packaged smoke test failed")
+                self.request_quit()
+                return
         self._smoke_ok = True
         self._write_smoke_result("ok")
         self.request_quit()

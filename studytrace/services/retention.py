@@ -194,6 +194,13 @@ class RetentionService(QObject):
         seg_ids = [s["id"] for s in segments]
         counts = {"samples": len(samples), "segments": len(segments), "sessions": len(self.db.sessions_for_day(day))}
         with self.db.tx() as c:
+            c.execute("DELETE FROM practice WHERE day=? OR source_day=?", (day, day))
+            c.execute("DELETE FROM nudges WHERE day=?", (day,))
+            c.execute("DELETE FROM focus_runs WHERE day=?", (day,))
+            c.execute("DELETE FROM journal WHERE day=?", (day,))
+            c.execute("DELETE FROM tasks WHERE day=?", (day,))
+            c.execute("DELETE FROM study_notes WHERE day=?", (day,))
+            c.execute("DELETE FROM goals WHERE start_day=? AND period='day'", (day,))
             if seg_ids:
                 placeholders = ",".join("?" for _ in seg_ids)
                 c.execute(f"DELETE FROM analysis_jobs WHERE target_id IN ({placeholders})", seg_ids)
@@ -227,7 +234,7 @@ class RetentionService(QObject):
         with self.db.tx() as c:
             for table in (
                 "capture_samples", "analysis_segments", "study_sessions", "analysis_jobs",
-                "api_usage", "corrections", "audit_events", "reports", "daily_recaps",
+                "practice", "revisions", "goals", "study_notes", "nudges", "tasks", "focus_runs", "journal", "api_usage", "corrections", "audit_events", "reports", "daily_recaps",
                 "daily_rollups", "session_segments", "segment_frames",
             ):
                 try:
